@@ -23,7 +23,7 @@ A simulated weekly pharma promotion panel (40 territories × 104 weeks, 4,165 ro
 ## Quick start
 
 ```python
-# In Colab or any notebook:  !pip install git+https://github.com/take2sid/tabsleuth
+# In Colab or any notebook:  !pip install git+https://github.com/take2sid/data-investigation-toolkit
 import tabsleuth as ts
 
 results = ts.run_investigation("your_file.csv", as_of="2026-11-26")
