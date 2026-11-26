@@ -1,4 +1,7 @@
 """
+data_investigation (v1.1, kept for code written against it): superseded by TabSleuth 2.0.
+New work: `import tabsleuth as ts` (see README). This file keeps the 1.1 behavior unchanged.
+
 data_investigation: a first-pass investigation toolkit for any tabular dataset.
 
 Load -> parse dates -> profile -> drop empty columns -> handle missing rows ->
@@ -15,12 +18,13 @@ import numpy as np
 import pandas as pd
 from sklearn.preprocessing import MinMaxScaler, RobustScaler, StandardScaler
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __all__ = [
     "load_data", "fill_rate", "infer_dayfirst", "convert_dates", "profile",
     "constant_columns", "drop_nulls_report", "key_candidates", "find_keys",
     "categorical_counts", "numeric_summary", "auto_range_rules", "range_check",
-    "iqr_outliers", "choose_scaler", "scale_columns", "run_investigation",
+    "iqr_outliers", "choose_scaler", "scale_columns", "date_check", "skipped_report",
+    "run_investigation",
 ]
 
 try:  # rich tables in Jupyter/Colab, plain print elsewhere
@@ -263,7 +267,8 @@ def numeric_summary(df, show=True):
 
 
 AUTO_RULES = {
-    ("unit", "qty", "quantity", "count", "sales", "price", "amount", "revenue", "cost"): (0, None),
+    ("unit", "qty", "quantity", "count", "sales", "price", "amount", "revenue", "cost",
+     "oop", "copay", "fee", "charge", "spend", "paid"): (0, None),
     ("pct", "percent", "rate"): (0, 100),
     ("age",): (0, 120),
 }
@@ -294,7 +299,7 @@ def range_check(df, rules, show=True):
         below = int((s < lo).sum()) if lo is not None else 0
         above = int((s > hi).sum()) if hi is not None else 0
         rows.append({"Column": col, "Min_allowed": lo, "Max_allowed": hi, "Below": below,
-                     "Above": above, "Bad_%": round((below + above) / len(df) * 100, 2)})
+                     "Above": above, "Bad_%": round((below + above) / len(df) * 100, 2) if len(df) else 0.0})
     report = pd.DataFrame(rows)
     _show(report, show)
     return report
@@ -311,7 +316,7 @@ def iqr_outliers(df, k=1.5, show=True):
         n_low, n_high = int((num[col] < low).sum()), int((num[col] > high).sum())
         rows.append({"Column": col, "Q1": q1, "Q3": q3, "IQR": iqr, "Lower_fence": low,
                      "Upper_fence": high, "Below": n_low, "Above": n_high,
-                     "Outlier_%": round((n_low + n_high) / len(num) * 100, 2)})
+                     "Outlier_%": round((n_low + n_high) / len(num) * 100, 2) if len(num) else 0.0})
     report = pd.DataFrame(rows).set_index("Column")
     _show(report, show)
     return report
@@ -359,23 +364,71 @@ def scale_columns(df, scaler_choice, always_minmax=True):
 
 
 # ---------------------------------------------------------------- one call
+def date_check(df, as_of=None, earliest="1900-01-01", show=True):
+    """Count dates after an 'as of' date (impossible) or before an earliest plausible date.
+    as_of = the date the data was pulled; None = today."""
+    as_of = pd.Timestamp(as_of) if as_of is not None else pd.Timestamp.today().normalize()
+    earliest = pd.Timestamp(earliest)
+    rows = []
+    for col in df.select_dtypes(include="datetime").columns:
+        s = df[col]
+        after, before = int((s > as_of).sum()), int((s < earliest).sum())
+        rows.append({"Column": col, "Earliest_allowed": earliest.date(), "As_of": as_of.date(),
+                     "Before": before, "After": after,
+                     "Bad_%": round((after + before) / len(df) * 100, 2) if len(df) else 0.0})
+    report = pd.DataFrame(rows, columns=["Column", "Earliest_allowed", "As_of", "Before", "After", "Bad_%"])
+    _show(report, show)
+    return report
+
+
+def skipped_report(raw, dated, kept, clean, not_keys=None, rules=None, show=True):
+    """One table of everything the run set aside, so nothing is ignored silently.
+    raw = as loaded; dated = after convert_dates; kept = after constant_columns;
+    clean = after drop_nulls_report; not_keys = columns excluded from the key search;
+    rules = range rules that were requested."""
+    rows = []
+    for c in [c for c in raw.columns if c not in kept.columns]:
+        why = "all blank" if raw[c].isna().all() else "one value in every row"
+        rows.append(("Column", c, "dropped", why))
+    for c in dated.select_dtypes(include=["object", "string"]).columns:
+        s = dated[c].dropna().astype(str)
+        if len(s) and s.str.contains(r"\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}").mean() > 0.5:
+            rows.append(("Column", c, "left as text", "looks like dates but under 90% parsed"))
+    lost = len(kept) - len(clean)
+    if lost:
+        blanks = kept.isna().sum()
+        rows.append(("Rows", f"{lost:,} of {len(kept):,}", "dropped",
+                     "blank in: " + ", ".join(f"{c} ({n:,})" for c, n in blanks[blanks > 0].items())))
+    for c in (not_keys or []):
+        rows.append(("Column", c, "left out of key search", "measure or decimal column"))
+    for c in [c for c in (rules or {}) if c not in clean.columns]:
+        rows.append(("Rule", c, "not applied", "column not in this dataset"))
+    report = pd.DataFrame(rows, columns=["What", "Name", "Action", "Why"])
+    if show:
+        _display(report if len(report) else "Nothing was set aside.")
+    return report
+
+
 def run_investigation(source, dayfirst="auto", range_rules=None, null_threshold=10,
-                      always_minmax=True, show=False):
+                      always_minmax=True, as_of=None, show=False):
     """Run the whole pipeline on a CSV path or a DataFrame. Returns a dict of results."""
-    df = load_data(source, show=show) if isinstance(source, str) else source.copy()
-    df = convert_dates(df, dayfirst=dayfirst, show=show)
-    prof = profile(df)
-    df = constant_columns(df, show=show)
+    raw = load_data(source, show=show) if isinstance(source, str) else source.copy()
+    dated = convert_dates(raw, dayfirst=dayfirst, show=show)
+    prof = profile(dated)
+    df = constant_columns(dated, show=show)
     clean = drop_nulls_report(df, threshold=null_threshold, show=show)
     not_keys = key_candidates(clean, show=False)
     keys = find_keys(clean, exclude=not_keys)
     id_cols = [c for c in clean.select_dtypes(include="number").columns if c not in not_keys]
     summary = numeric_summary(clean, show=show)
-    rules = {**auto_range_rules(clean), **(range_rules or {})}
-    ranges = range_check(clean, rules, show=show)
+    rules = {**auto_range_rules(df), **(range_rules or {})}
+    ranges = range_check(df, rules, show=show)         # before blank rows are dropped, so no bad value hides
     outliers = iqr_outliers(clean, show=show)
+    dates = date_check(df, as_of=as_of, show=show)     # before blank rows are dropped
+    skipped = skipped_report(raw, dated, df, clean, not_keys=not_keys,
+                             rules=range_rules, show=True)   # always shown: nothing ignored silently
     scalers = choose_scaler(summary, outliers, exclude=id_cols, show=show)
     scaled = scale_columns(clean, scalers, always_minmax=always_minmax)
     return {"data": df, "profile": prof, "clean": clean, "keys": keys,
             "categories": categorical_counts(clean), "numeric_summary": summary,
-            "range_check": ranges, "outliers": outliers, "scalers": scalers, "scaled": scaled}
+            "range_check": ranges, "date_check": dates, "skipped": skipped, "outliers": outliers, "scalers": scalers, "scaled": scaled}

@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tabsleuth"
+version = "2.0.0"
+description = "Investigate a flat file or DataFrame and report every finding with its evidence; the analyst decides."
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Siddharth Turakhia"}]
+requires-python = ">=3.9"
+dependencies = ["pandas>=2.0", "numpy", "scikit-learn"]
+
+[tool.setuptools]
+packages = ["tabsleuth"]
+py-modules = ["data_investigation"]

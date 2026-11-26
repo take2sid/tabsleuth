@@ -1,0 +1,13 @@
+LICENSE
+README.md
+data_investigation.py
+pyproject.toml
+tabsleuth/__init__.py
+tabsleuth/clean.py
+tabsleuth/core.py
+tabsleuth/prep.py
+tabsleuth.egg-info/PKG-INFO
+tabsleuth.egg-info/SOURCES.txt
+tabsleuth.egg-info/dependency_links.txt
+tabsleuth.egg-info/requires.txt
+tabsleuth.egg-info/top_level.txt
